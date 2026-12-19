@@ -2,6 +2,7 @@
 """不自然な日本語を見つける（Python 3.8 以上・標準ライブラリだけ・Mac と Windows）。
 
 ファイルを調べる:     python3 ja_check.py 原稿.md メモ.txt
+前と後を比べる:       python3 ja_check.py diff 元の文.md 直した文.md
 言葉を足す:           python3 ja_check.py add 誤った言葉 直した言葉
   知らせるだけにする: python3 ja_check.py add 誤った言葉 直した言葉 --note
 強さを変える:         python3 ja_check.py level 言葉 stop|note|off
@@ -12,7 +13,11 @@ Windows では python3 の所を py と打つ。
 強さ: stop = 返事を書き直させる / note = 知らせるだけ / off = 使わない
 調べない所: コード・URL・ファイルの場所・「」の中（引用や、言葉そのものの話）
 
-終了コード: 0 = stop の言葉なし / 1 = あり / 2 = 調べられなかった
+`diff` は、直す前と後で、数字・英数字の名前・否定・強さや範囲の言葉・文の数が
+変わった所を出す。形を数えるだけなので、出た所は人か AI が元の文と読み比べる。
+何も出なくても、意味が同じとは限らない。
+
+終了コード: 0 = stop の言葉なし（diff は差なし） / 1 = あり / 2 = 調べられなかった
 `hook` は Claude Code が呼び出す時の名前。人は使わない。
 """
 import hashlib
@@ -20,6 +25,8 @@ import json
 import re
 import sys
 import tempfile
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,9 +56,11 @@ def mine():
 
 
 def load(include_off=False):
-    """[(行, 正規表現)]。行の kind は common（誰にでも）・taste（好み）・mine（自分で足した）。"""
+    """[(行, 正規表現)]。行の kind は common（誰にでも）・shape（文の形）・taste（好み）・mine（自分で足した）。"""
     my = mine()
     rows = [dict(r, kind="common") for r in read_json(RULES / "common.json")["rules"]]
+    if (RULES / "shape.json").exists():
+        rows += [dict(r, kind="shape") for r in read_json(RULES / "shape.json")["rules"]]
     rows += [dict(r, kind="taste") for r in read_json(RULES / "taste.json")["rules"]]
     rows += [dict(r, kind="mine") for r in my["add"]]
     out = []
@@ -122,7 +131,8 @@ def hook(data):
         except (OSError, ValueError):
             count = MAX_REWRITES      # 回数が分からない時は、続けずに終わる
     try:
-        hits = find(text)
+        # 文の形（shape）の行は、ファイルを調べる時だけ使う。返事のたびに知らせると多すぎる
+        hits = find(text, [x for x in load() if x[0]["kind"] != "shape"])
     except RuleError as e:
         return {"systemMessage": f"日本語のチェックが動いていません: {e}"}
     stop = [h for h in hits if h["level"] == "stop"]
@@ -134,6 +144,7 @@ def hook(data):
         return {"decision": "block", "reason":
                 "直前の返事に、不自然な日本語があります: " + summary(stop) +
                 "。言葉だけを入れ替えず、文として自然になるように直し、直した返事の全文だけを出してください。"
+                "数字・否定・条件・言い切りの強さは変えず、元の返事に無い事は足さないでください。"
                 "直した事の説明と謝りは書かないでください。"
                 "元の文を引用する時や、言葉そのものの話をする時は「」で囲めば対象外です。"}
     try:
@@ -151,7 +162,8 @@ def hook(data):
 
 def table():
     """一覧を表にする。Claude はこの表を読む。"""
-    title = {"common": "誰にでも勧められる物", "taste": "好みの物", "mine": "自分で足した物"}
+    title = {"common": "誰にでも勧められる物", "shape": "文の形（前後を読んで決める。決まりは structure.md）",
+             "taste": "好みの物", "mine": "自分で足した物"}
     out = ["# 言い換えの表", "", "`ja_check.py` が `rules/` から作った表。使っている行だけが載る。",
            "強さ「直す」は必ず直す。「見る」は前後を読み、おかしい時だけ直す。"]
     rules = load()
@@ -220,13 +232,83 @@ def cmd_taste(args):
     print("好みの一覧を" + ("使います" if my["taste"] else "使いません"))
 
 
+# ---- 直す前と後を比べる ----
+
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:%|か月|ヶ月|時間|[A-Za-z]{1,4}\b|[年月日時分秒円件個回本人台倍割歳名行字点枚社位度つ])?")
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9_./+-]{1,}")
+NEGATION = re.compile(r"ない|ません|なかった|ませんでした|なく(?!な)|ずに|せず|不可|禁止|未(?=[対実確検完])")
+# 「ない」が入っていても打ち消しではない言い方。数える前に外す
+NOT_NEGATION = re.compile(r"(?:気づか|気付か|知ら)ないうち|かもしれ(?:ない|ません)|なければな(?:らない|りません)|に違いな[いく]|少な[いく]|危な[いく]|足りな[いく]")
+# 強さ・範囲・条件の言葉。消えたり増えたりすると、意味が変わりやすい
+STRENGTH = [(w, re.compile(r)) for w, r in (
+    ("必ず", "必ず"), ("絶対", "絶対"), ("かもしれない", "かもしれ"), ("でしょう・だろう", "でしょう|だろう"),
+    ("と思われる・とみられる", "と思われ|とみられ|と考えられ"), ("らしい", "らしい"), ("ようだ", "よう(?:です|だ|でした)"),
+    ("はず", "はず"), ("可能性", "可能性"), ("〜事がある", "(?:場合|こと|事)があ"),
+    ("してよい", "て(?:も)?(?:よい|良い|いい|かまいません|構いません)"), ("しなければならない", "なければな|必要があ|べき"),
+    ("だけ・のみ", "だけ|のみ"), ("しか", "しか(?![しも])"), ("まで", "まで"),
+    ("以上・以下・未満", "以上|以下|未満|超え|超過"), ("約・ほぼ", r"約(?=\s?\d)|ほぼ|およそ|程度|前後"),
+    ("一部", "一部(?!屋)"), ("すべて", "すべて|全て|全部|全員"), ("原則", "原則"), ("予定・見込み", "予定|見込み"),
+    ("場合・限り", "場合|限り"), ("もし", "もし(?![かく])"),
+)]
+
+
+def plain(text):
+    """比べる前にそろえる: 全角の英数字を半角にし、コードの囲みは外す。"""
+    text = re.sub(r"```.*?(?:```|\Z)", " ", text, flags=re.S)
+    return unicodedata.normalize("NFKC", text)
+
+
+def facts(text):
+    t = plain(text)
+    numbers = Counter(re.sub(r"[\s,]", "", m.group(0)) for m in NUMBER.finditer(t))
+    names = Counter(m.group(0).rstrip(".") for m in NAME.finditer(t))
+    strength = {w: len(pat.findall(t)) for w, pat in STRENGTH}
+    sentences = len([s for s in re.split(r"[。！？!?\n]+", t) if s.strip()])
+    return {"numbers": numbers, "names": names, "negation": len(NEGATION.findall(NOT_NEGATION.sub("", t))),
+            "strength": strength, "sentences": sentences}
+
+
+def compare(before, after):
+    """[読み比べる所の説明] を返す。空なら、数えた形に差は無い。"""
+    a, b, out = facts(before), facts(after), []
+    for key, label in (("numbers", "数字"), ("names", "英数字の名前")):
+        gone, new = a[key] - b[key], b[key] - a[key]
+        if gone:
+            out.append(f"{label}が消えた: " + "・".join(sorted(gone)))
+        if new:
+            out.append(f"{label}が増えた（元の文に無い）: " + "・".join(sorted(new)))
+    if a["negation"] != b["negation"]:
+        out.append(f"否定の数が変わった: {a['negation']} → {b['negation']}（打ち消しが消えたり増えたりしていないか）")
+    for w, _ in STRENGTH:
+        x, y = a["strength"][w], b["strength"][w]
+        if x != y:
+            out.append(f"「{w}」の数が変わった: {x} → {y}（強さ・範囲・条件が変わっていないか）")
+    if b["sentences"] < a["sentences"] * 0.7:
+        out.append(f"文の数が大きく減った: {a['sentences']} → {b['sentences']}（削った文にしか無い事が無いか）")
+    return out
+
+
+def read_text(p):
+    try:
+        return Path(p).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return Path(p).read_text(encoding="cp932")   # 古い Windows のメモ帳
+
+
+def cmd_diff(args):
+    if len(args) != 2:
+        raise RuleError("diff のあとに、元のファイルと直したファイルを 1 つずつ書いてください")
+    out = compare(read_text(args[0]), read_text(args[1]))
+    for line in out:
+        print(f"[見る] {line}")
+    print(f"読み比べる所 {len(out)} 件。形を数えただけなので、0 件でも意味が同じとは限りません")
+    return 1 if out else 0
+
+
 def cmd_files(paths):
     rules, stop, note = load(), 0, 0
     for p in paths:
-        try:
-            text = Path(p).read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            text = Path(p).read_text(encoding="cp932")   # 古い Windows のメモ帳
+        text = read_text(p)
         for h in find(text, rules):
             stop, note = stop + (h["level"] == "stop"), note + (h["level"] == "note")
             mark = "直す" if h["level"] == "stop" else "見る"
@@ -262,6 +344,8 @@ def main(argv):
         if argv[0] in ("add", "level", "taste"):
             {"add": cmd_add, "level": cmd_level, "taste": cmd_taste}[argv[0]](argv[1:])
             return 0
+        if argv[0] == "diff":
+            return cmd_diff(argv[1:])
         return cmd_files(argv)
     except (RuleError, OSError, UnicodeDecodeError) as e:
         print(f"できませんでした: {e}", file=sys.stderr)
