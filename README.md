@@ -172,7 +172,22 @@ Python 3.8 以上が必要です。
 スキル（`SKILL.md` のあるフォルダ）を読み込めるエージェントなら、同じフォルダをそのまま使えます。
 
 - **Codex:** zip を開いてできた `japanese-unslop` フォルダを、作業するリポジトリの `.agents/skills/` の下か、ホームの `.agents/skills/` の下に置きます。置き場所は [Codex の説明](https://developers.openai.com/codex/skills) にあります。呼ぶ時は `$japanese-unslop` と書くか、「日本語を直して」と頼みます。
-- **ほかのエージェント:** スキルを置くフォルダは、それぞれの説明書を見てください。`npx skills add Naname0109/japanese-unslop` のような入れ方は、まだ確かめていません。
+- **ほかのエージェント:** スキルを置くフォルダは、それぞれの説明書を見てください。
+
+### コマンドで入れる（npx skills）
+
+Node.js があれば、[skills](https://github.com/vercel-labs/skills) のコマンドでも入れられます。2026-12-19 に Mac の skills 1.11.0 で、入れる、更新を調べる、削除するの 3 つが動く事を確認しました。Windows と、Claude Code 以外のエージェントが実際に読み込むかは未確認です。
+
+| やりたい事 | コマンド |
+|---|---|
+| 作業中のプロジェクトに入れる | `npx skills add Naname0109/japanese-unslop` |
+| Claude Code の全プロジェクトで使う | `npx skills add Naname0109/japanese-unslop -g -a claude-code` |
+| 更新する | `npx skills update japanese-unslop` |
+| 外す | `npx skills remove japanese-unslop`（`-g` で入れた時は `-g` を付ける） |
+
+1 つ目のコマンドは `.agents/skills/japanese-unslop` に入れ、Claude Code 用に `.claude/skills/` からリンクします。
+
+この入れ方では、Claude Code の返事を自動で書き直すフックは登録されません。登録する時は、入ったフォルダの `scripts/install.py` を `--yes` を付けて実行してください。
 
 返事を自動で書き直す仕組み（Stop フック）は Claude Code だけです。ほかのエージェントでは、文を渡して直してもらいます。
 
