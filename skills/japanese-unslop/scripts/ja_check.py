@@ -165,7 +165,8 @@ def table():
     title = {"common": "誰にでも勧められる物", "shape": "文の形（前後を読んで決める。決まりは structure.md）",
              "taste": "好みの物", "mine": "自分で足した物"}
     out = ["# 言い換えの表", "", "`ja_check.py` が `rules/` から作った表。使っている行だけが載る。",
-           "強さ「直す」は必ず直す。「見る」は前後を読み、おかしい時だけ直す。"]
+           "強さ「直す」は直す。「見る」は前後を読み、おかしい時だけ直す。",
+           "どちらも、文字どおりの意味や慣用句で使っている時は直さない。"]
     rules = load()
     for kind, name in title.items():
         rows = [r for r, _ in rules if r["kind"] == kind]

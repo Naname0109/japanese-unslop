@@ -38,6 +38,17 @@ class Rules(unittest.TestCase):
                 self.assertTrue(r.get("ng"))
                 self.assertTrue(r.get("ok"))
 
+    def test_forced_paraphrases_are_on_by_default(self):
+        """カタカナ語を無理に和語にした言葉は、好みの一覧を使わなくても「直す」で見つかる。"""
+        rules = [x for x in ja.load() if x[0]["kind"] == "common"]
+        for text in ["弱点を直した部品を、本番のサーバーに出してよいですか", "有料の道具は要りません",
+                     "ターミナルの窓を開き直します", "次の版で直します", "ファイルの写しを作ります"]:
+            with self.subTest(text=text):
+                self.assertTrue([h for h in ja.find(text, rules) if h["level"] == "stop"])
+        for text in ["料理の道具をそろえる", "部屋の窓を開ける", "壊れた部品を交換しました", "相手チームの弱点は守備だ"]:
+            with self.subTest(text=text):
+                self.assertEqual(ja.find(text, rules), [])
+
     def test_quotes_code_and_urls_are_skipped(self):
         rules = [x for x in ja.load() if x[0]["kind"] == "common"]
         self.assertEqual(ja.find("「API の鍵」という言い方", rules), [])
